@@ -7,23 +7,16 @@ import {
 } from "../lib/monsterApi.js";
 import { tuneTeamOrder } from "../lib/teamTune.js";
 
-const ELEMENT_CHOICES = [
-  { name: "Feu", value: "Fire" },
-  { name: "Eau", value: "Water" },
-  { name: "Vent", value: "Wind" },
-  { name: "Lumière", value: "Light" },
-  { name: "Ténèbres", value: "Dark" },
-];
-
 const ORDER_EMOJI = ["1️⃣", "2️⃣", "3️⃣"];
+const MODE_LABEL = "Siège / Guerre de guilde";
 
 export const data = new SlashCommandBuilder()
   .setName("defteam")
-  .setDescription("Speed tune une défense de 3 monstres, dans l'ordre de jeu voulu, à un tick donné")
+  .setDescription("Speed tune une défense de 3 monstres (monstre 1 = leader), dans l'ordre de jeu voulu")
   .addStringOption((option) =>
     option
       .setName("monstre_1")
-      .setDescription("Monstre qui joue en 1er")
+      .setDescription("Monstre qui joue en 1er — considéré comme le leader d'équipe")
       .setRequired(true)
       .setAutocomplete(true)
   )
@@ -53,44 +46,6 @@ export const data = new SlashCommandBuilder()
         { name: "Tick 6", value: 6 },
         { name: "Tick 7", value: 7 }
       )
-  )
-  .addIntegerOption((option) =>
-    option
-      .setName("leader")
-      .setDescription("Quel monstre porte le leader skill de Vitesse d'équipe (s'applique aux 3)")
-      .addChoices(
-        { name: "Monstre 1", value: 1 },
-        { name: "Monstre 2", value: 2 },
-        { name: "Monstre 3", value: 3 }
-      )
-  )
-  .addStringOption((option) =>
-    option
-      .setName("mode")
-      .setDescription("Mode de jeu (détermine le taux de tick). Défaut : Siège")
-      .addChoices(
-        { name: "Siège / Guerre de guilde", value: "siege" },
-        { name: "Raid", value: "raid" },
-        { name: "RTA", value: "rta" }
-      )
-  )
-  .addStringOption((option) =>
-    option
-      .setName("element_1")
-      .setDescription("Élément du monstre 1 (si le nom existe dans plusieurs éléments)")
-      .addChoices(...ELEMENT_CHOICES)
-  )
-  .addStringOption((option) =>
-    option
-      .setName("element_2")
-      .setDescription("Élément du monstre 2 (si le nom existe dans plusieurs éléments)")
-      .addChoices(...ELEMENT_CHOICES)
-  )
-  .addStringOption((option) =>
-    option
-      .setName("element_3")
-      .setDescription("Élément du monstre 3 (si le nom existe dans plusieurs éléments)")
-      .addChoices(...ELEMENT_CHOICES)
   );
 
 export async function autocomplete(interaction) {
@@ -104,21 +59,18 @@ export async function autocomplete(interaction) {
 export async function execute(interaction) {
   await interaction.deferReply();
 
-  const mode = interaction.options.getString("mode") ?? DEFAULT_MODE;
-  const tickSize = TICK_SIZES[mode];
+  const tickSize = TICK_SIZES[DEFAULT_MODE];
   const tick = interaction.options.getInteger("tick", true);
-  const leaderSlot = interaction.options.getInteger("leader");
 
   const slots = [1, 2, 3].map((i) => ({
     order: i,
     name: interaction.options.getString(`monstre_${i}`, true),
-    element: interaction.options.getString(`element_${i}`) ?? undefined,
   }));
 
   const looked = [];
   for (const slot of slots) {
     try {
-      const found = await fetchMonsterBaseSpeed(slot.name, slot.element);
+      const found = await fetchMonsterBaseSpeed(slot.name);
       looked.push({
         ...slot,
         baseSpd: found.speed,
@@ -136,40 +88,23 @@ export async function execute(interaction) {
     }
   }
 
-  let leaderBonusPct = 0;
-  let leaderInfo = null;
-  if (leaderSlot) {
-    const leaderMonster = looked.find((m) => m.order === leaderSlot);
-    const skill = leaderMonster.leaderSkill;
-    if (!skill) {
-      await interaction.editReply(
-        `❌ ${leaderMonster.resolvedName} n'a pas de leader skill.`
-      );
-      return;
-    }
-    if (skill.attribute !== "Attack Speed") {
-      await interaction.editReply(
-        `❌ Le leader skill de ${leaderMonster.resolvedName} n'est pas un bonus de Vitesse (c'est "${skill.attribute}"). Choisis un autre monstre comme leader.`
-      );
-      return;
-    }
-    leaderBonusPct = skill.amount;
-    leaderInfo = { name: leaderMonster.resolvedName, ...skill };
-  }
+  const leaderMonster = looked[0];
+  const leaderSkill = leaderMonster.leaderSkill;
+  const hasSpeedLead = leaderSkill?.attribute === "Attack Speed";
+  const leaderBonusPct = hasSpeedLead ? leaderSkill.amount : 0;
 
   const tuned = tuneTeamOrder(looked, tick, tickSize, leaderBonusPct);
-  const modeLabel = { siege: "Siège / Guerre de guilde", raid: "Raid", rta: "RTA" }[mode];
 
-  const leaderLine = leaderInfo
-    ? `**Leader :** ${leaderInfo.name} (+${leaderInfo.amount}% Vitesse, zone : ${leaderInfo.area}${
-        leaderInfo.element ? ` ${leaderInfo.element}` : ""
-      } — vérifie qu'elle s'applique en ${modeLabel})\n`
-    : "**Leader :** aucun (0% de bonus d'équipe)\n";
+  const leaderLine = hasSpeedLead
+    ? `**Leader :** ${leaderMonster.resolvedName} (+${leaderSkill.amount}% Vitesse, zone : ${leaderSkill.area}${
+        leaderSkill.element ? ` ${leaderSkill.element}` : ""
+      })\n`
+    : `**Leader :** ${leaderMonster.resolvedName} (pas de leader skill de Vitesse, bonus = 0%)\n`;
 
   const embed = new EmbedBuilder()
     .setTitle("Speed Tuning — Défense (3 monstres)")
     .setDescription(
-      `**Mode :** ${modeLabel} (tick = ${parseFloat((tickSize * 100).toFixed(2))}%)\n` +
+      `**Mode :** ${MODE_LABEL} (tick = ${parseFloat((tickSize * 100).toFixed(2))}%)\n` +
         `**Tick visé :** ${tick}\n` +
         leaderLine +
         "Base SPD : [SWARFARM](https://swarfarm.com)"
